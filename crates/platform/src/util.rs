@@ -712,13 +712,13 @@ pub mod session {
         let _ = allow();
         let how = EWX_REBOOT | EWX_RESTARTAPPS;
         unsafe {
-            let _ = ExitWindowsEx(if recovery { how | EWX_BOOTOPTIONS } else { how }, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(if recovery { how | EWX_BOOTOPTIONS } else { how | EWX_ARSO }, SHTDN_REASON_FLAG_PLANNED);
         }
     }
     pub fn shut_down() {
         let _ = allow();
         unsafe {
-            let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | EWX_ARSO, SHTDN_REASON_FLAG_PLANNED);
         }
     }
 }
