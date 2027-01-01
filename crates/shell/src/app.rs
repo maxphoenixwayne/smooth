@@ -3736,14 +3736,7 @@ impl App {
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
 /// instead of opening Smooth's bar and Start menu underneath it.
-fn step_aside_game(
-    enabled: bool,
-    was_game: bool,
-    covered: bool,
-    front_is_game: bool,
-    front_is_shell_overlay: bool,
-    start_menu_open: bool,
-) -> bool {
+fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: bool, front_is_shell_overlay: bool, start_menu_open: bool) -> bool {
     // Keep the game hand-off in place while Smooth's own Start panel is open. An exclusive
     // fullscreen game can minimize when Start is invoked, exposing an ordinary application
     // window; that window must not make us take the taskbar back underneath the open panel.
