@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, fix/fast-autostart]
+    branches: [main, fix/fast-autostart, fix/fullscreen-start-focus]
   pull_request:
 
 permissions:
