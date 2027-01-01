@@ -1,5 +1,7 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
+mod scheduled;
+
 use crate::win::{call, Call};
 use smooth_core::i18n::{pair, tr};
 use smooth_core::store::write_atomic;
@@ -36,24 +38,109 @@ fn starts(entry: &str) -> bool {
     let there = |p: &str| Path::new(p).is_file();
     there(&smooth_core::removal::split(entry, there).0)
 }
-pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
+fn legacy() -> Option<String> {
+    util::reg_text(HKEY_CURRENT_USER, RUN, APP)
 }
-/// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
-/// still there was chosen, and stays.
+fn legacy_off() -> bool {
+    util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
+fn legacy_on() -> bool {
+    !legacy_off() && legacy().is_some_and(|e| starts(&e))
+}
+fn clear_legacy() -> Done {
+    util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+    if legacy().is_some() {
+        return Err(wrong("Could not remove Smooth's old startup entry"));
+    }
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    Ok(())
+}
+fn set_legacy(path: &Path) -> Done {
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", path.display()))?;
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    Ok(())
+}
+
+/// Register the task first. Only remove the previous entry after success.
+/// If the scheduler cannot register a new task, keep ordinary Run startup.
+fn enable_at(path: &Path) -> Done {
+    match scheduled::register(path) {
+        Ok(()) => {
+            if let Err(e) = clear_legacy() {
+                // Do not leave two independent startup methods behind.
+                scheduled::delete()?;
+                return Err(e);
+            }
+            Ok(())
+        }
+        Err(e) => match scheduled::read() {
+            Ok(None) => set_legacy(path),
+            // An existing task, or an unknown state, must not create a second startup entry.
+            Err(_) if legacy().is_some() => set_legacy(path),
+            _ => Err(e),
+        },
+    }
+}
+pub fn autostart() -> bool {
+    match scheduled::read() {
+        Ok(Some(t)) => t.enabled && t.path.is_file(),
+        _ => legacy_on(),
+    }
+}
+
+/// Keep the copy the user chose, and never turn a disabled entry back on.
+fn legacy_target(entry: &str, current: &Path, exists: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    let target = smooth_core::removal::split(entry, &exists).0;
+    if !exists(&target) || Path::new(&target) == current {
+        Some(current.to_path_buf())
+    } else {
+        None
+    }
+}
+/// Migrate enabled Run entries. A still-existing different copy was chosen, and stays.
 pub fn mend_autostart() {
-    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+    let current = exe();
+    match scheduled::read() {
+        Ok(Some(t)) if t.enabled => {
+            if t.path.is_file() {
+                let _ = clear_legacy();
+            } else {
+                let _ = enable_at(&current);
+            }
+        }
+        Ok(None) if !legacy_off() => {
+            if let Some(entry) = legacy() {
+                if let Some(target) = legacy_target(&entry, &current, |p| Path::new(p).is_file()) {
+                    let _ = enable_at(&target);
+                }
+            }
+        }
+        Err(_) if !legacy_off() => {
+            // The scheduler may be unavailable; the original fallback can still be repaired.
+            if legacy().is_some_and(|e| !starts(&e)) {
+                let _ = set_legacy(&current);
+            }
+        }
+        _ => {}
     }
 }
 pub fn set_autostart(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        enable_at(&exe())
     } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
-        Ok(())
+        clear_legacy()?;
+        scheduled::delete()
+    }
+}
+
+/// Moving into the installed location must preserve the user's enabled/disabled choice.
+fn move_autostart(path: &Path) -> Done {
+    match scheduled::read() {
+        Ok(Some(t)) if t.enabled => enable_at(path),
+        Ok(Some(_)) => Ok(()),
+        _ if legacy().is_some() && legacy_off() => util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", path.display())),
+        _ if legacy().is_some() => enable_at(path),
+        _ => Ok(()),
     }
 }
 
@@ -115,9 +202,7 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
+        move_autostart(&to)?;
         let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
         spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map_err(wrong)?;
@@ -328,7 +413,7 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, starts};
+    use super::{copy, legacy_target, starts};
     use std::path::Path;
 
     #[test]
@@ -339,6 +424,16 @@ mod tests {
             assert!(!starts(&gone), "{gone}");
         }
     }
+    #[test]
+    fn keeps_another_existing_startup_copy() {
+        let current = Path::new(r"C:\Apps\smooth.exe");
+        let other = r"C:\Other\smooth.exe";
+        let exists = |p: &str| p == other || Path::new(p) == current;
+        assert_eq!(legacy_target(other, current, exists), None);
+        assert_eq!(legacy_target(r#""C:\Apps\smooth.exe""#, current, exists).as_deref(), Some(current));
+        assert_eq!(legacy_target(r#""C:\Gone\smooth.exe""#, current, exists).as_deref(), Some(current));
+    }
+
     #[test]
     fn knows_which_copy_a_status_line_runs() {
         assert_eq!(copy("C:/Apps/smooth.exe --claude-statusline"), Some(Path::new("C:/Apps/smooth.exe")));
