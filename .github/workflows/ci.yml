@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, fix/fast-autostart]
+    branches: [main, fix/fast-autostart, fix/game-step-aside-state]
   pull_request:
 
 permissions:
