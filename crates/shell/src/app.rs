@@ -2502,7 +2502,8 @@ impl App {
             self.xbox || known && large() || wins::game_running()
         };
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
-        let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        let start_menu_open = self.panel() == Some(&What::Start);
+        let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay, start_menu_open);
         let changed = game != self.game;
         if changed {
             self.game = game;
@@ -3735,8 +3736,18 @@ impl App {
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
 /// instead of opening Smooth's bar and Start menu underneath it.
-fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: bool, front_is_shell_overlay: bool) -> bool {
-    enabled && (covered && front_is_game || was_game && front_is_shell_overlay)
+fn step_aside_game(
+    enabled: bool,
+    was_game: bool,
+    covered: bool,
+    front_is_game: bool,
+    front_is_shell_overlay: bool,
+    start_menu_open: bool,
+) -> bool {
+    // Keep the game hand-off in place while Smooth's own Start panel is open. An exclusive
+    // fullscreen game can minimize when Start is invoked, exposing an ordinary application
+    // window; that window must not make us take the taskbar back underneath the open panel.
+    enabled && (covered && front_is_game || was_game && (front_is_shell_overlay || start_menu_open))
 }
 
 /// Does a game have this screen? One that is not seen on any may have them all.
@@ -3806,22 +3817,25 @@ mod tests {
     }
 
     #[test]
-    fn step_aside_survives_native_start_menu_until_focus_leaves() {
+    fn step_aside_survives_start_menu_after_exclusive_game_minimizes() {
         // Enter game mode when a fullscreen game covers a screen.
-        assert!(step_aside_game(true, false, true, true, false));
-        // Native Start opens over a borderless fullscreen game (still covered) -> stay stepped aside.
-        assert!(step_aside_game(true, true, true, false, true));
-        // Native Start opens after an exclusive fullscreen game minimizes (not covered) -> stay stepped aside.
-        assert!(step_aside_game(true, true, false, false, true));
-        // Focus leaves native Start for the desktop or a regular app -> exit game mode.
-        assert!(!step_aside_game(true, true, false, false, false));
-        assert!(!step_aside_game(true, true, true, false, false));
-        // Native Start opened outside a game (or over a non-game fullscreen video) -> never enter game mode.
-        assert!(!step_aside_game(true, false, false, false, true));
-        assert!(!step_aside_game(true, false, true, false, true));
-        // Disabling the setting exits game mode immediately even while native Start is open.
-        assert!(!step_aside_game(false, true, true, true, false));
-        assert!(!step_aside_game(false, true, true, false, true));
+        assert!(step_aside_game(true, false, true, true, false, false));
+        // Native Windows shell overlays keep game mode while focus moves to the shell.
+        assert!(step_aside_game(true, true, true, false, true, false));
+        assert!(step_aside_game(true, true, false, false, true, false));
+        // Smooth's own Start panel also keeps game mode if minimizing the exclusive game
+        // exposes an ordinary application window instead of a shell overlay.
+        assert!(step_aside_game(true, true, false, false, false, true));
+        assert!(step_aside_game(true, true, true, false, false, true));
+        // Once Smooth's Start panel closes and focus is on an ordinary app, hand game mode back.
+        assert!(!step_aside_game(true, true, false, false, false, false));
+        assert!(!step_aside_game(true, true, true, false, false, false));
+        // A Start panel opened outside a game must not enter game mode.
+        assert!(!step_aside_game(true, false, false, false, true, true));
+        assert!(!step_aside_game(true, false, true, false, true, true));
+        // Disabling the setting still exits game mode immediately.
+        assert!(!step_aside_game(false, true, true, true, false, true));
+        assert!(!step_aside_game(false, true, false, false, false, true));
     }
     #[test]
     fn a_game_has_only_the_screens_it_covers() {
